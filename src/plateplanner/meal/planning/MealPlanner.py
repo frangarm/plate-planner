@@ -1,9 +1,11 @@
-
-
 from datetime import datetime, timedelta
 from copy import deepcopy
 import math
 
+DATE_FORMAT = "%Y-%m-%d"
+DAYS_IN_WEEK = 7
+MEAL_SLOTS = ("breakfast", "lunch", "dinner", "snack")
+REQUIRED_MEAL_FIELDS = ("date", "mealSlot", "recipeId", "servings")
 
 class MealPlanner:
 
@@ -31,9 +33,26 @@ class MealPlanner:
         )
 
     @staticmethod
+    def _is_valid_servings(servings: object) -> bool:
+        return (
+            isinstance(servings, (int, float))
+            and not isinstance(servings, bool)
+            and math.isfinite(servings)
+            and servings > 0
+        )
+
+    @staticmethod
+    def _is_valid_recipe_id(recipe_id: object) -> bool:
+        return (
+            isinstance(recipe_id, int)
+            and not isinstance(recipe_id, bool)
+            and recipe_id > 0
+        )
+
+    @staticmethod
     def _parse_date(value: str) -> datetime | None:
         try:
-            return datetime.strptime(value, "%Y-%m-%d")
+            return datetime.strptime(value, DATE_FORMAT)
         except (ValueError, TypeError):
             return None
 
@@ -89,53 +108,25 @@ class MealPlanner:
         if not isinstance(meal_data, dict):
             return False
 
-        required_fields = [
-            "date",
-            "mealSlot",
-            "recipeId",
-            "servings"
-        ]
-
         # Check required fields
-        for field in required_fields:
+        for field in REQUIRED_MEAL_FIELDS:
             if field not in meal_data:
                 return False
 
         # Check serving amount
-        servings = meal_data["servings"]
-
-        if (not isinstance(servings, (int, float))
-                or isinstance(servings, bool)
-                or not math.isfinite(servings)
-                or servings <= 0):
+        if not self._is_valid_servings(meal_data["servings"]):
             return False
 
         # Check meal slot
-        valid_slots = [
-            "breakfast",
-            "lunch",
-            "dinner",
-            "snack"
-        ]
-
-        if meal_data["mealSlot"] not in valid_slots:
+        if meal_data["mealSlot"] not in MEAL_SLOTS:
             return False
 
         # Check date
-        try:
-            meal_date = meal_data["date"]
-        except (ValueError, TypeError):
-            return False
-
-        if self._parse_date(meal_date) is None:
+        if self._parse_date(meal_data["date"]) is None:
             return False
 
         # Check that the recipe ID is valid
-        recipe_id = meal_data["recipeId"]
-
-        if (not isinstance(recipe_id, int)
-                or isinstance(recipe_id, bool)
-                or recipe_id <= 0):
+        if not self._is_valid_recipe_id(meal_data["recipeId"]):
             return False
 
         # Check that the recipe manager exists
@@ -143,7 +134,7 @@ class MealPlanner:
             return False
 
         # Check that the recipe exists
-        if self.recipe_manager.get_recipe(recipe_id) is None:
+        if self.recipe_manager.get_recipe(meal_data["recipeId"]) is None:
             return False
 
         return True
@@ -158,12 +149,7 @@ class MealPlanner:
             return False
 
         # Check that the meal date is valid
-        try:
-            week_start_value = self.meal_plans[plan_id]["weekStart"]
-        except (ValueError, TypeError):
-            return False
-
-        week_start = self._parse_date(week_start_value)
+        week_start = self._parse_date(self.meal_plans[plan_id]["weekStart"])
         if week_start is None:
             return False
 
@@ -172,7 +158,7 @@ class MealPlanner:
             return False
 
         # Calculate the end of the week
-        week_end = week_start + timedelta(days=7)
+        week_end = week_start + timedelta(days=DAYS_IN_WEEK)
 
         # Check that the meal belongs to the selected week
         return week_start <= date < week_end
@@ -298,15 +284,13 @@ class MealPlanner:
             return False
 
         # Calculate the end of the new week
-        week_end = start_date + timedelta(days=7)
+        week_end = start_date + timedelta(days=DAYS_IN_WEEK)
 
         # Check that existing meals fit within the new week
         meals = self.meal_plans[plan_id]["meals"]
 
         for meal in meals:
-            meal_date = datetime.strptime(
-                meal["date"], "%Y-%m-%d"
-            )
+            meal_date = datetime.strptime(meal["date"], DATE_FORMAT)
 
             if not start_date <= meal_date < week_end:
                 return False
