@@ -1,4 +1,3 @@
-
 /**
  * Grocery List page for Plate Planner.
  * Loads, generates, edits, and saves grocery lists.
@@ -21,20 +20,6 @@ document.addEventListener("DOMContentLoaded", () => {
     const itemStatus = addItemForm.querySelector(".grocery-help-text");
 
     let currentList = null;
-
-    /**
-     * Send a request to Flask and parse its response.
-     */
-    async function apiRequest(url, options = {}) {
-        const response = await fetch(url, options);
-        const data = await response.json();
-
-        if (!response.ok) {
-            throw new Error(data.error || "Request failed.");
-        }
-
-        return data;
-    }
 
     /**
      * Load all saved meal plans into the selector.

@@ -18,15 +18,6 @@ document.addEventListener("DOMContentLoaded", async () => {
     };
     const format = new Intl.NumberFormat("en-US", {maximumFractionDigits: 2});
 
-    async function getJSON(url) {
-        const response = await fetch(url);
-        const data = await response.json();
-        if (!response.ok) {
-            throw new Error(data.error || "Unable to load nutrition results.");
-        }
-        return data;
-    }
-
     function showPlaceholder(message) {
         const row = document.createElement("tr");
         const cell = row.insertCell();
@@ -92,7 +83,11 @@ document.addEventListener("DOMContentLoaded", async () => {
         plan.disabled = period.disabled = analyze.disabled = true;
         status.textContent = "Analyzing…";
         try {
-            render(await getJSON(`/api/meal-plans/${planId}/nutrition?period=${selectedPeriod}`));
+            render(await apiRequest(
+                `/api/meal-plans/${planId}/nutrition?period=${selectedPeriod}`,
+                {},
+                "Unable to load nutrition results."
+            ));
         } catch (error) {
             status.textContent = error.message;
         } finally {
@@ -108,7 +103,7 @@ document.addEventListener("DOMContentLoaded", async () => {
     }
 
     try {
-        const plans = await getJSON("/api/meal-plans");
+        const plans = await apiRequest("/api/meal-plans", {}, "Unable to load nutrition results.");
         if (plans.length === 0) {
             status.textContent = "Create a meal plan first.";
             return;

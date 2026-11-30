@@ -1,27 +1,37 @@
 import json
 import sqlite3
 from contextlib import contextmanager, nullcontext
- 
+
 RECORD_TYPE_RECIPE = "recipe"
 RECORD_TYPE_MEAL_PLAN = "meal_plan"
 RECORD_TYPE_GROCERY_LIST = "grocery_list"
-RECORD_TYPES = frozenset({RECORD_TYPE_RECIPE, RECORD_TYPE_MEAL_PLAN, RECORD_TYPE_GROCERY_LIST})
+RECORD_TYPES = frozenset({
+    RECORD_TYPE_RECIPE, RECORD_TYPE_MEAL_PLAN, RECORD_TYPE_GROCERY_LIST,
+})
 
 class StorageError(Exception):
     """The database could not be opened or used."""
 
+@contextmanager
+def _storage_errors(action: str):
+    """Turn a sqlite3 error raised inside the block into a StorageError."""
+    try:
+        yield
+    except sqlite3.Error as error:
+        raise StorageError(f"{action}: {error}") from error
+
 class DataStorageManager:
-    
+
     def __init__(self, db_path: str = ":memory:") -> None:
         """Open the database, creating its tables if they do not exist.
- 
+
         Args:
             db_path: Path of the database file, or ":memory:" for a temporary database.
- 
+
         Raises:
             StorageError: If the database cannot be opened.
         """
-        try:
+        with _storage_errors(f"cannot open database '{db_path}'"):
             self._db = sqlite3.connect(db_path)
             with self._db:
                 self._db.execute(
@@ -34,13 +44,11 @@ class DataStorageManager:
                     "CREATE TABLE IF NOT EXISTS id_counters ("
                     " record_type TEXT PRIMARY KEY,"
                     " last_id INTEGER NOT NULL)")
-        except sqlite3.Error as error:
-            raise StorageError(f"cannot open database '{db_path}': {error}") from error
- 
+
     def close(self) -> None:
         """Close the database connection."""
         self._db.close()
-    
+
     @contextmanager
     def write_transaction(self):
         """Serialize a read followed by a write across database connections."""
@@ -51,7 +59,7 @@ class DataStorageManager:
         except sqlite3.Error as error:
             raise StorageError("Could not complete the database transaction.") from error
 
-    #Helper functions, will check the record type, data, and id of incoming store requests 
+    #Helper functions, will check the record type, data, and id of incoming store requests
     @staticmethod
     def check_record_type(record_type: str) -> None:
         """Raise ValueError if record_type is not a known record type."""
@@ -63,36 +71,41 @@ class DataStorageManager:
         """Raise TypeError if record_data is not a dict."""
         if not isinstance(record_data, dict):
             raise TypeError("record_data must be a dict")
-    
+
     @staticmethod
-    def check_record_id(record_id: int) -> None:
+    def is_record_id(value: object) -> bool:
+        """Return True if value is a whole number of 1 or more (and not True/False)."""
+        return isinstance(value, int) and not isinstance(value, bool) and value >= 1
+
+    @classmethod
+    def check_record_id(cls, record_id: int) -> None:
         """Raise ValueError if record_id is not a whole number of 1 or more."""
-        if not isinstance(record_id, int) or isinstance(record_id, bool) or record_id < 1:
+        if not cls.is_record_id(record_id):
             raise ValueError("record_id must be a whole number greater than 0")
 
 
-    """
-        Pre-conditions: 
-
-                @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-                @requires record_data != None 
-                @requires type(record_data) == dict 
-                @requires record_data contains valid information 
-        
-        Post-conditions: 
-
-            @ensures \result != None => new record is stored and result == new record ID 
-            @ensures \result == None => no record is added 
-    """
     def save_record(self, record_type: str, record_data: dict) -> int | None:
-        
+        """Save a new record and return its ID, or None if its references are invalid.
+
+        Pre-conditions:
+
+                @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+                @requires record_data != None
+                @requires type(record_data) == dict
+                @requires record_data contains valid information
+
+        Post-conditions:
+
+            @ensures \\result != None => new record is stored and result == new record ID
+            @ensures \\result == None => no record is added
+        """
         self.check_record_type(record_type)
         self.check_record_data(record_data)
-        
+
         if not self.validate_relationships(record_type, record_data):
             return None
 
-        try:
+        with _storage_errors(f"cannot save {record_type}"):
             with self._db:
                 row = self._db.execute(
                     "SELECT last_id FROM id_counters WHERE record_type = ?",
@@ -103,57 +116,54 @@ class DataStorageManager:
                 self._db.execute(
                     "INSERT INTO records VALUES (?, ?, ?)",
                     (record_type, record_id, json.dumps(record_data)))
-        except sqlite3.Error as error:
-            raise StorageError(f"cannot save {record_type}: {error}") from error
         return record_id
-
-    """
-    Pre-conditions: 
     
-        @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-        @requires record_id > 0 
-        @requires record_id exists 
-        @requires record_data != None 
-        @requires record_data contains valid information 
-    
-    Post-conditions:
-     
-        @ensures \result == True => record_id contains updated information 
-        @ensures \result == False => existing record remains unchanged 
-    """
     def update_record(self, record_type: str, record_id: int, record_data: dict) -> bool:
+        """Replace the data of a saved record; return False if it cannot be updated.
+
+        Pre-conditions:
+
+            @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+            @requires record_id > 0
+            @requires record_id exists
+            @requires record_data != None
+            @requires record_data contains valid information
+
+        Post-conditions:
+
+            @ensures \\result == True => record_id contains updated information
+            @ensures \\result == False => existing record remains unchanged
+        """
         self.check_record_type(record_type)
         self.check_record_id(record_id)
         self.check_record_data(record_data)
-        
+
         if self.get_record(record_type, record_id) is None:
             return False
-        
+
         if not self.validate_relationships(record_type, record_data):
             return False
-        
-        try:
+
+        with _storage_errors(f"cannot update {record_type} {record_id}"):
             transaction = nullcontext() if self._db.in_transaction else self._db
             with transaction:
                 self._db.execute(
                     "UPDATE records SET data = ? WHERE record_type = ? AND record_id = ?",
                     (json.dumps(record_data), record_type, record_id))
-        except sqlite3.Error as error:
-            raise StorageError(f"cannot update {record_type} {record_id}: {error}") from error
         return True
 
-    
-    """
-    Pre-conditions: 
-        @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-        @requires record_id > 0 
-        @requires record_id exists
-    
-    Post-conditions:
-        @ensures \result == True => record_id no longer exists 
-        @ensures \result == False => existing record remains unchanged 
-    """
-    def delete_record(self, record_type: str, record_id: int) -> bool: 
+    def delete_record(self, record_type: str, record_id: int) -> bool:
+        """Delete a record; return False if it does not exist or is still in use.
+
+        Pre-conditions:
+            @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+            @requires record_id > 0
+            @requires record_id exists
+
+        Post-conditions:
+            @ensures \\result == True => record_id no longer exists
+            @ensures \\result == False => existing record remains unchanged
+        """
         self.check_record_type(record_type)
         self.check_record_id(record_id)
         with self.write_transaction():
@@ -168,79 +178,83 @@ class DataStorageManager:
                 (record_type, record_id),
             )
         return True
-
     #Helper function that checks if a recipe is used by a meal plan
     def is_used_by_a_meal_plan(self, recipe_id: int) -> bool:
-        
-        return any(meal.get("recipe_id") == recipe_id for plan in self.get_all_records(RECORD_TYPE_MEAL_PLAN) for meal in plan.get("meals", []))
 
-    
-    """
-        Pre-conditions: 
+        plans = self.get_all_records(RECORD_TYPE_MEAL_PLAN)
+        return any(
+            meal.get("recipe_id") == recipe_id
+            for plan in plans
+            for meal in plan.get("meals", [])
+        )
 
-            @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-            @requires record_data != None 
-            @requires type(record_data) == dict 
-
-    Post-conditions: 
-
-            @ensures \result == True iff all required record references are valid 
-            @ensures \result == False iff at least one required record reference is invalid 
-            @ensures database remains unchanged 
-    """
     def validate_relationships(self, record_type: str, record_data: dict) -> bool:
+        """Check that every record the data refers to is saved.
+
+            Pre-conditions:
+
+                @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+                @requires record_data != None
+                @requires type(record_data) == dict
+
+        Post-conditions:
+
+                @ensures \\result == True iff all required record references are valid
+                @ensures \\result == False iff at least one required record reference is invalid
+                @ensures database remains unchanged
+        """
         self.check_record_type(record_type)
         self.check_record_data(record_data)
         if record_type != RECORD_TYPE_MEAL_PLAN:
             return True
-        return all(self.recipe_is_saved(meal.get("recipe_id")) for meal in record_data.get("meals", []))
+        return all(
+            self.recipe_is_saved(meal.get("recipe_id"))
+            for meal in record_data.get("meals", [])
+        )
 
     #Helper that checks whether a recipe with the given ID is saved
     def recipe_is_saved(self, recipe_id: object) -> bool:
-        if not isinstance(recipe_id, int) or isinstance(recipe_id, bool) or recipe_id < 1:
+        if not self.is_record_id(recipe_id):
             return False
         return self.get_record(RECORD_TYPE_RECIPE, recipe_id) is not None
 
-    """
-        Pre-conditions: 
+    def get_record(self, record_type: str, record_id: int) -> dict | None:
+        """Return one saved record with its record_id, or None if it does not exist.
 
-            @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-            @requires record_id > 0 
+        Pre-conditions:
 
-        Post-conditions: 
+            @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+            @requires record_id > 0
 
-            @ensures record_id exists => \result contains requested record 
-            @ensures record_id does not exist => \result == None 
-    """
-    def get_record(self, record_type: str, record_id: int) -> dict | None: 
+        Post-conditions:
+
+            @ensures record_id exists => \\result contains requested record
+            @ensures record_id does not exist => \\result == None
+        """
         self.check_record_type(record_type)
         self.check_record_id(record_id)
-        try:
+        with _storage_errors(f"cannot read {record_type} {record_id}"):
             row = self._db.execute(
                 "SELECT data FROM records WHERE record_type = ? AND record_id = ?",
                 (record_type, record_id)).fetchone()
-        except sqlite3.Error as error:
-            raise StorageError(f"cannot read {record_type} {record_id}: {error}") from error
         if row is None:
             return None
         return {**json.loads(row[0]), "record_id": record_id}
 
-    
-    """
-        Pre-conditions: 
+    def get_all_records(self, record_type: str) -> list[dict]:
+        """Return every saved record of one type, in ID order.
 
-            @requires record_type in {"recipe", "meal_plan", "grocery_list"} 
-        
+        Pre-conditions:
+
+            @requires record_type in {"recipe", "meal_plan", "grocery_list"}
+
         Post-conditions:
-            @ensures \result contains all saved records of record_type 
-            @ensures no records exist => \result == [] 
-    """
-    def get_all_records(self, record_type: str) -> list[dict]: 
+            @ensures \\result contains all saved records of record_type
+            @ensures no records exist => \\result == []
+        """
         self.check_record_type(record_type)
-        try:
+        with _storage_errors(f"cannot read {record_type} records"):
             rows = self._db.execute(
                 "SELECT record_id, data FROM records WHERE record_type = ? ORDER BY record_id",
                 (record_type,)).fetchall()
-        except sqlite3.Error as error:
-            raise StorageError(f"cannot read {record_type} records: {error}") from error
         return [{**json.loads(data), "record_id": record_id} for record_id, data in rows]

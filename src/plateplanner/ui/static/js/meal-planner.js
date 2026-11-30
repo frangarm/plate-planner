@@ -1,4 +1,3 @@
-
 /**
  * Plate Planner weekly meal planning UI.
  * Connects the page to the Flask API.
@@ -47,20 +46,6 @@ document.addEventListener("DOMContentLoaded", () => {
         resetEdit();
         mealStatus.textContent = "Meal edit canceled.";
     });
-
-    /**
-     * Send an API request and return its JSON response.
-     */
-    async function apiRequest(url, options = {}) {
-        const response = await fetch(url, options);
-        const result = await response.json();
-
-        if (!response.ok) {
-            throw new Error(result.error || "Request failed.");
-        }
-
-        return result;
-    }
 
     /**
      * Load recipes saved in the SQLite database.
